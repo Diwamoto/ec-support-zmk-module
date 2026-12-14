@@ -239,7 +239,9 @@ static uint16_t read_raw_matrix_state(const struct device *dev, uint8_t strobe, 
     };
 #endif
 
-    return buf;
+    // A single-ended SAADC read can be slightly negative near 0 V (Zephyr < 3.7 does not clamp it);
+    // as uint16_t that would read as ~65535, i.e. fully pressed.
+    return buf < 0 ? 0 : buf;
 }
 
 #define SAMPLE_COUNT 20
@@ -272,7 +274,8 @@ struct sample_results sample(const struct device *dev, int s, int i) {
         .min = min,
         .max = max,
         .avg = avg,
-        .noise = max - min,
+        // >= 1: a baseline clamped at 0 gives max == min, and calibrate() divides by the noise
+        .noise = MAX(max - min, 1),
     };
 }
 
@@ -356,8 +359,12 @@ void calibrate(const struct device *dev) {
                     continue;
                 }
 
-                // Set the high threshold to half the full range possible
-                uint16_t high_threshold = (1 << (cfg->adc_channel.resolution - 1));
+                // Half the full range, or 1/8 of it above this key's baseline if lower: a
+                // front end whose pressed level stays below half scale would otherwise
+                // never finish calibrating.
+                uint16_t high_threshold =
+                    MIN(1 << (cfg->adc_channel.resolution - 1),
+                        calibration->avg_low + (1 << (cfg->adc_channel.resolution - 3)));
                 uint16_t high_check_val = read_raw_matrix_state(dev, s, i);
 
                 if (high_check_val < high_threshold) {
